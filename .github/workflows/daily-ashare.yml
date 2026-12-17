@@ -34,7 +34,7 @@ jobs:
       - name: Install minimal publisher dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy duckdb
+          pip install numpy pandas duckdb
 
       - name: Ensure release tag exists & fetch previous latest.json
         run: |
