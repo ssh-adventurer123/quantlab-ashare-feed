@@ -2,9 +2,8 @@ name: A-Share Daily Feed Publisher
 
 on:
   schedule:
-    # Mon-Fri 16:40 CST (08:40 UTC) & 18:00 CST (10:00 UTC) retry
-    - cron: "40 8 * * 1-5"
-    - cron: "0 10 * * 1-5"
+    # Mon-Fri 17:30 CST (09:30 UTC) — single daily run after market close
+    - cron: "30 9 * * 1-5"
   workflow_dispatch:
     inputs:
       baseline_date:
@@ -14,10 +13,16 @@ on:
 
 permissions:
   contents: write
+  issues: write
+
+concurrency:
+  group: ashare-daily-feed
+  cancel-in-progress: false
 
 jobs:
   publish-ashare-daily:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     env:
       FEED_TAG: ashare-daily-feed
       GH_TOKEN: ${{ github.token }}
@@ -36,7 +41,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install numpy pandas duckdb
 
-      - name: Ensure release tag exists & fetch previous latest.json
+      - name: Ensure release tag exists & safely fetch previous latest.json
         run: |
           mkdir -p feed
           if ! gh release view "$FEED_TAG" >/dev/null 2>&1; then
@@ -44,7 +49,10 @@ jobs:
               --title "A 股每日增量行情" \
               --notes "由 GitHub Actions 每日收盘后自动发布，供 Quant Lab 客户端免 Key 增量同步。"
           fi
-          gh release download "$FEED_TAG" -p "latest.json" -D feed || true
+          has_latest=$(gh release view "$FEED_TAG" --json assets --jq '[.assets[].name] | index("latest.json") != null')
+          if [ "$has_latest" = "true" ]; then
+            gh release download "$FEED_TAG" -p "latest.json" -D feed
+          fi
 
       - name: Fetch HiThink daily dump & build incremental patch
         run: |
@@ -62,3 +70,11 @@ jobs:
           else
             echo "No new trading day patch to upload."
           fi
+
+      - name: Open alert issue on failure
+        if: failure()
+        run: |
+          DAY=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          gh issue create \
+            --title "A 股每日行情更新失败 ($DAY)" \
+            --body "任务运行失败，请检查同花顺接口或网络状态：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

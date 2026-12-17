@@ -50,6 +50,14 @@ def main(argv=None) -> int:
             if not new_pack.is_file():
                 print(f"错误：找不到新日线包 {new_pack}", file=sys.stderr)
                 return 1
+            doc = daily_patch.publish_feed(
+                out_dir,
+                new_pack,
+                baseline_pack=baseline if baseline.is_file() else None,
+                baseline_date=args.baseline_date,
+                flat=args.flat,
+                progress=_print_progress,
+            )
         else:
             key, source_label, _ = hithink.credentials()
             if not key:
@@ -57,17 +65,20 @@ def main(argv=None) -> int:
                       file=sys.stderr)
                 return 1
             print(f"已读取同花顺凭据（来源：{source_label}）")
-            new_pack = Path(tmp) / "ths-latest.qlpack"
-            hithink.stage_market(root, new_pack, key, _print_progress, None)
-
-        doc = daily_patch.publish_feed(
-            out_dir,
-            new_pack,
-            baseline_pack=baseline if baseline.is_file() else None,
-            baseline_date=args.baseline_date,
-            flat=args.flat,
-            progress=_print_progress,
-        )
+            parquet = Path(tmp) / "daily.parquet"
+            hithink._download(parquet, key, _print_progress, None, retries=3, retry_network=True)
+            _print_progress("核对巨潮 A 股名录", 0, 0)
+            directory, dir_date = hithink._directory(root)
+            doc = daily_patch.publish_from_parquet(
+                out_dir,
+                parquet,
+                directory,
+                dir_date,
+                baseline_pack=baseline if baseline.is_file() else None,
+                baseline_date=args.baseline_date,
+                flat=args.flat,
+                progress=_print_progress,
+            )
         if doc.get("status") == "up_to_date":
             print(f"分发目录已是最新（截至 {doc['latest']}），无需生成新补丁。")
         else:

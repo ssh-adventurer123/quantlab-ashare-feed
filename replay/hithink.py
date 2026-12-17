@@ -118,8 +118,9 @@ def snapshot(key, market):
     return f"快照正常   {symbol}   ¥{price:.2f}   {time:%Y-%m-%d %H:%M} 北京时间"
 
 
-def _download(path, key, progress, stop):
-    for attempt in range(2):
+def _download(path, key, progress, stop, *, retries=2, retry_network=False):
+    import time as _time
+    for attempt in range(retries):
         bulk.check_cancel(stop)
         progress("请求同花顺近 10 年全市场日线", 0, 0)
         signed = _api(bulk.THS_URL, key).get("presigned_url")
@@ -141,12 +142,18 @@ def _download(path, key, progress, stop):
             return
         except HTTPError as exc:
             exc.close()
-            if exc.code == 403 and not attempt:
+            if exc.code == 403 and attempt < retries - 1:
                 continue
             raise ServiceError("同花顺整包下载失败，请稍后重试。") from None
         except ServiceError:
             raise
-        except (OSError, HTTPException, ValueError, OverflowError):
+        except (OSError, HTTPException):
+            bulk.check_cancel(stop)
+            if retry_network and attempt < retries - 1:
+                _time.sleep(3 * (attempt + 1))
+                continue
+            raise ServiceError("同花顺下载异常，请检查网络、磁盘空间及整包权限。") from None
+        except (ValueError, OverflowError):
             bulk.check_cancel(stop)
             raise ServiceError("同花顺下载异常，请检查网络、磁盘空间及整包权限。") from None
 

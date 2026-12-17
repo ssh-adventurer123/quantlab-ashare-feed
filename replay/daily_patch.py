@@ -230,6 +230,170 @@ def apply_patches(root: Path, patch_paths: list[Path],
         return stocks, recent
 
 
+def publish_from_parquet(out_dir: Path, parquet_path: Path, directory: bytes, dir_date: str,
+                         *, baseline_pack: Path | None = None, baseline_date: str = "",
+                         flat: bool = False, progress=bulk.silent, stop=None) -> dict:
+    """Fast path: query ONLY rows with day > prev_latest directly from Parquet via DuckDB."""
+    import duckdb
+    from datetime import timedelta
+
+    out_dir = Path(out_dir)
+    patches_dir = out_dir if flat else (out_dir / "patches")
+    patches_dir.mkdir(parents=True, exist_ok=True)
+    feed_file = out_dir / "latest.json"
+
+    if feed_file.is_file():
+        feed = json.loads(feed_file.read_text(encoding="utf8"))
+        prev_latest = feed["latest"]
+        patches = list(feed.get("patches", []))
+        baseline_info = feed.get("baseline")
+    elif baseline_pack is not None:
+        with zipfile.ZipFile(baseline_pack) as zf:
+            _, base_index = bulk.header(zf)
+        prev_latest = base_index["latest"]
+        patches = []
+        baseline_info = {
+            "date": prev_latest,
+            "file": Path(baseline_pack).name,
+            "sha256": sha256(Path(baseline_pack).read_bytes()).hexdigest(),
+        }
+    elif baseline_date:
+        prev_latest = baseline_date.strip()
+        patches = []
+        baseline_info = {"date": prev_latest}
+    else:
+        raise ValueError("首次发布请提供基线包（--baseline）或基线日期（--baseline-date）。")
+
+    stocks = parse_directory(directory)
+    symbols = {c[2:] + "." + c[:2].upper(): c for c in stocks}
+    after_int = int(prev_latest.replace("-", ""))
+    now = datetime.now(CST)
+    cutoff_date = now.date() if now.hour >= 16 else now.date() - timedelta(days=1)
+    cutoff_int = int(cutoff_date.strftime("%Y%m%d"))
+
+    progress("从 Parquet 直接筛选新增交易日", 0, 0)
+    query = """
+        SELECT thscode, currency, "interval", adjusted,
+               strftime(make_timestamp_ms(CAST(date_ms AS BIGINT) + 28800000), '%Y%m%d')::INTEGER AS day,
+               open_price, high_price, low_price, close_price, volume
+        FROM read_parquet(?)
+        WHERE strftime(make_timestamp_ms(CAST(date_ms AS BIGINT) + 28800000), '%Y%m%d')::INTEGER > ?
+          AND strftime(make_timestamp_ms(CAST(date_ms AS BIGINT) + 28800000), '%Y%m%d')::INTEGER <= ?
+        ORDER BY thscode, date_ms
+    """
+    with duckdb.connect(config={"threads": "2", "memory_limit": "768MB"}) as db:
+        db.execute("SET enable_progress_bar_print = false")
+        df = db.execute(query, [str(parquet_path), after_int, cutoff_int]).fetchdf()
+
+    if not df.empty:
+        df = df[df["thscode"].isin(symbols)]
+    if df.empty:
+        return {
+            "format": FEED_FORMAT,
+            "market": "ashare",
+            "latest": prev_latest,
+            "updated_at": datetime.now(CST).isoformat(timespec="seconds"),
+            "baseline": baseline_info,
+            "patches": patches,
+            "status": "up_to_date",
+        }
+
+    if (df.isna().any().any() or (df["currency"] != "CNY").any()
+            or (df["interval"] != "1d").any() or (df["adjusted"] != "none").any()):
+        raise ValueError("同花顺新增日线字段校验失败。")
+
+    prices = df[["open_price", "high_price", "low_price", "close_price"]].to_numpy(dtype="float64") * 100
+    cents = np.rint(prices)
+    vol = df["volume"].to_numpy(dtype="float64")
+    if (not np.isfinite(prices).all() or (np.abs(prices - cents) > 0.0001).any()
+            or (cents <= 0).any() or (cents > 4294967295).any()
+            or not np.isfinite(vol).all() or (vol != np.floor(vol)).any()
+            or (vol < 0).any() or (vol >= 2**53).any()):
+        raise ValueError("同花顺新增日线价格或成交量异常。")
+
+    rows_all = np.empty((len(df), 6), dtype="<u8")
+    rows_all[:, 0] = df["day"].to_numpy(dtype="<u8")
+    rows_all[:, 1:5] = cents.astype("<u8")
+    rows_all[:, 5] = vol.astype("<u8")
+    codes = df["thscode"].to_numpy()
+    ends = [*(np.flatnonzero(codes[1:] != codes[:-1]) + 1), len(codes)]
+
+    new_latest_int = int(rows_all[:, 0].max())
+    new_latest = bulk.day_string(new_latest_int)
+
+    buf = bytearray()
+    stock_count = 0
+    latest_day_stocks = 0
+    row_count = 0
+    begin = 0
+    for end in ends:
+        bulk.check_cancel(stop)
+        code = symbols[codes[begin]]
+        sub = rows_all[begin:end]
+        # Validate row-level OHLC & ordering via bulk.normalize
+        bulk.normalize(sub.tobytes(), code, cutoff_int, False, "THS")
+        code_bytes = code.encode("ascii")
+        buf.append(len(code_bytes))
+        buf.extend(code_bytes)
+        buf.extend(struct.pack("<I", len(sub)))
+        buf.extend(sub.tobytes())
+        stock_count += 1
+        row_count += len(sub)
+        if int(sub[-1, 0]) == new_latest_int:
+            latest_day_stocks += 1
+        begin = end
+
+    if latest_day_stocks < len(stocks) * 0.90:
+        raise ValueError(f"当日日线覆盖过低（{latest_day_stocks}/{len(stocks)}），可能尚未生成完毕，已中止发布。")
+
+    rows_bytes = bytes(buf)
+    patch_name = f"ashare-{new_latest}.qlpatch"
+    target_patch = patches_dir / patch_name
+    meta_doc = {
+        "format": PATCH_FORMAT,
+        "date": new_latest,
+        "from_date": prev_latest,
+        "source": "THS",
+        "directory_date": dir_date,
+        "directory_sha256": sha256(directory).hexdigest(),
+        "stock_count": stock_count,
+        "row_count": row_count,
+        "rows_sha256": sha256(rows_bytes).hexdigest(),
+    }
+    temp = target_patch.with_suffix(".tmp")
+    with zipfile.ZipFile(temp, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as out:
+        out.writestr("patch.json", json.dumps(meta_doc, ensure_ascii=False).encode("utf8"))
+        out.writestr("directory.json", directory)
+        out.writestr("rows.bin", rows_bytes)
+    temp.replace(target_patch)
+
+    info = {
+        "date": new_latest,
+        "from_date": prev_latest,
+        "file": patch_name if flat else f"patches/{patch_name}",
+        "size": target_patch.stat().st_size,
+        "sha256": sha256(target_patch.read_bytes()).hexdigest(),
+        "stock_count": stock_count,
+        "row_count": row_count,
+    }
+    patches = [p for p in patches if p.get("date") != new_latest]
+    patches.append(info)
+    patches.sort(key=lambda x: x["date"])
+
+    doc = {
+        "format": FEED_FORMAT,
+        "market": "ashare",
+        "latest": new_latest,
+        "updated_at": datetime.now(CST).isoformat(timespec="seconds"),
+        "baseline": baseline_info,
+        "patches": patches,
+    }
+    tmp_feed = feed_file.with_suffix(".tmp")
+    tmp_feed.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf8")
+    tmp_feed.replace(feed_file)
+    return doc
+
+
 def publish_feed(out_dir: Path, new_pack: Path, *, baseline_pack: Path | None = None,
                  baseline_date: str = "", flat: bool = False,
                  progress=bulk.silent, stop=None) -> dict:
