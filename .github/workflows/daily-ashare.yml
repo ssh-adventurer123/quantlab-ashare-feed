@@ -1,0 +1,64 @@
+name: A-Share Daily Feed Publisher
+
+on:
+  schedule:
+    # Mon-Fri 16:40 CST (08:40 UTC) & 18:00 CST (10:00 UTC) retry
+    - cron: "40 8 * * 1-5"
+    - cron: "0 10 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      baseline_date:
+        description: "首次建库起始日期（已有 latest.json 时自动忽略）"
+        required: false
+        default: "2026-12-15"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-ashare-daily:
+    runs-on: ubuntu-latest
+    env:
+      FEED_TAG: ashare-daily-feed
+      GH_TOKEN: ${{ github.token }}
+      HITHINK_FINANCE_API_KEY: ${{ secrets.HITHINK_FINANCE_API_KEY }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install minimal publisher dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy duckdb
+
+      - name: Ensure release tag exists & fetch previous latest.json
+        run: |
+          mkdir -p feed
+          if ! gh release view "$FEED_TAG" >/dev/null 2>&1; then
+            gh release create "$FEED_TAG" \
+              --title "A 股每日增量行情" \
+              --notes "由 GitHub Actions 每日收盘后自动发布，供 Quant Lab 客户端免 Key 增量同步。"
+          fi
+          gh release download "$FEED_TAG" -p "latest.json" -D feed || true
+
+      - name: Fetch HiThink daily dump & build incremental patch
+        run: |
+          BASE_DATE="${{ github.event.inputs.baseline_date || '2026-12-15' }}"
+          python -B publish_ashare_daily.py --out feed --flat --baseline-date "$BASE_DATE"
+
+      - name: Upload new patch and update latest.json atomically
+        run: |
+          shopt -s nullglob
+          patches=(feed/ashare-*.qlpatch)
+          if [ ${#patches[@]} -gt 0 ]; then
+            gh release upload "$FEED_TAG" "${patches[@]}" --clobber
+            gh release upload "$FEED_TAG" feed/latest.json --clobber
+            echo "Uploaded ${#patches[@]} patch(es) and updated latest.json."
+          else
+            echo "No new trading day patch to upload."
+          fi
