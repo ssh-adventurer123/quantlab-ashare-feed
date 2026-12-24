@@ -141,8 +141,8 @@ class AssistantPlaybackView(Screen):
         f, t = self.f, self.p.tape
         width = self.side - 4
         sections = [
-            ("策略回放", (("标的", self.symbol + "  日线"), ("目标仓位", f"{f.target:.0%}"),
-                        ("持有股数", f"{f.shares:,}"))),
+            ("策略回放", (("引擎", "Nautilus"), ("标的", self.symbol + "  日线"),
+                        ("目标仓位", f"{f.target:.0%}"), ("持有股数", f"{f.shares:,}"))),
             ("模拟账户", (("权益", f"{f.equity:,.2f}"), ("现金", f"{f.cash:,.2f}"),
                         ("累计收益", f"{f.pnl / t.starting_cash:+.2%}"), ("最大回撤", f"{f.max_drawdown:.2f}%"))),
             ("成交与费用", (("成交", f"{f.count:,} 笔"), ("拒单", f"{f.blocked:,} 次"),
@@ -225,8 +225,8 @@ class AssistantPlaybackView(Screen):
         for label, reason in p.tape.checks:
             lines += [pair(txt((label, WHITE)), txt(("通过", GREEN)), w),
                       txt((reason, MUTED)), txt()]
-        lines += [txt(("日线开盘按目标仓位调仓，收盘按市价估值。", BASE)),
-                  txt(("目标仓位按上一交易日收盘计算。", MUTED))]
+        lines += [txt(("由 NautilusTrader 引擎按开盘滑点撮合、收盘按市价估值。", BASE)),
+                  txt(("目标仓位按上一交易日收盘计算，严格执行 T+1 与涨跌停限制。", MUTED))]
         return lines
 
     def stats(self):

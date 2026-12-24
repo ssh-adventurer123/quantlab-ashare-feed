@@ -1,6 +1,7 @@
-"""Local, opt-in simulation on the selected A-share daily data, without changing the live replay."""
+"""Unified NautilusTrader A-share backtest and verification for all 35-indicator plans."""
 import pandas as pd
 from demo import demo_ashare as sandbox
+from . import nautilus_ashare
 from .dashboard import spark
 from .series import Span, candles
 
@@ -29,19 +30,44 @@ def check(plan, store=None, sandbox_code=None, *, snapshots=None, checks=None):
         comparison = (other[2:], _daily(store, other, Span("1d")))
     if len(frame) < plan.min_bars or comparison[1].empty:
         raise ValueError(f"样本过短，当前策略至少需要 {plan.min_bars} 根日线。请按 T 扩大日期范围。")
+
     fn = plan.function
-    gates = sandbox.run_gates(code, fn, df=frame, comparison=comparison)
-    for label, ok, reason in gates:
-        if not ok:
-            raise ValueError(f"{label}未通过 · {reason}")
-    if checks is not None:
-        checks.extend((label, reason) for label, _, reason in gates)
+    # 1. Pre-execution causal & cross-stock determinism gates
+    ok_peek, reason_peek = sandbox.gate_no_peek(fn, frame)
+    if not ok_peek:
+        raise ValueError(f"未偷看未来未通过 · {reason_peek}")
+    ok_other, reason_other = sandbox.gate_other_market(fn, comparison[1])
+    if not ok_other:
+        raise ValueError(f"换股复跑未通过 · {reason_other}")
+
+    # 2. Execute through unified NautilusTrader 2.0 BacktestEngine (with AShareFeeModel + slippage)
+    target = sandbox.call_strategy(fn, frame)
     curve = []
-    result = sandbox.replay(code, fn, 0, emit=False, df=frame, curve=curve, snapshots=snapshots)
+    local_snaps = snapshots if snapshots is not None else []
+    result = nautilus_ashare.run_backtest(code, target, frame, curve=curve, snapshots=local_snaps)
+
+    # 3. Post-execution cost & ledger consistency verification against actual fills
+    fills_fee_sum = sum(day["fill"]["fee"] for day in local_snaps if day["fill"])
+    if abs(fills_fee_sum - result["fees_paid"]) > 0.05:
+        raise ValueError(
+            f"账本与费用核对未通过 · 逐笔费用合计 {fills_fee_sum:,.2f} != 报告费用 {result['fees_paid']:,.2f}"
+        )
+    reason_cost = (
+        f"{result['engine']} 真实撮合并扣费 {result['fees_paid']:,.2f} 元，"
+        f"期末现金 ¥{result['final_cash']:,.2f} 与逐笔账本一致"
+    )
+
+    if checks is not None:
+        checks.extend([
+            ("未偷看未来", reason_peek),
+            ("已扣真实手续费（Nautilus 账本核对）", reason_cost),
+            (f"换股复跑 ({comparison[0]})", reason_other),
+        ])
+
     equity = pd.Series(curve)
     loss = (equity / equity.cummax() - 1).min()
     return (f"{code}   {frame.date.iloc[0]:%Y-%m-%d} → {frame.date.iloc[-1]:%Y-%m-%d}   {len(frame)} 日\n"
-            f"回测检查通过   未来数据抽查 · 成本重算 · 换股复跑 {comparison[0]}\n"
+            f"引擎 {result['engine']}   ·   回测检查通过（未来数据 · 账本费用 · 换股 {comparison[0]}）\n"
             f"模拟收益 {result['return_pct']:+.2f}%   成交 {result['trades']} 次   "
             f"费用 {result['fees_paid']:,.0f} 元\n"
             f"权益  {spark(curve, 30)}   最大回撤 {loss:.1%}")

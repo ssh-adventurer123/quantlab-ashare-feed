@@ -372,7 +372,7 @@ class Assistant(ModalScreen):
                 self.checked = False
                 self.query_one("#results", Static).update("")
                 self.query_one("#code").display = False
-                self._start("正在本地回测并检查未来数据、交易成本和跨股票复现性…")
+                self._start("正在用 NautilusTrader 回测并核对未来数据、账本费用和跨股票复现性…")
                 self._run(None, plan=self.plan)
             elif mode == "save":
                 if self.sandbox_code and not self.checked:
