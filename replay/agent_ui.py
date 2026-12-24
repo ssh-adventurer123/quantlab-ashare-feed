@@ -3,7 +3,7 @@ from textual import work
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Input, Select, Static
 
 from . import agent
 from .agent_rules import (
@@ -24,8 +24,6 @@ _ORDER = ("DONCHIAN", "EMA") + tuple(
 EXAMPLES = tuple(PRESETS[name] for name in _ORDER)
 MODE_KEYS = {mode: key for key, mode in ASSISTANT_MODES.items()}
 _GROUP_IDS = {f"grp_{i}": g for i, g in enumerate(GROUPS)}
-_MAX_GROUP_SIZE = max(len(v) for v in BY_GROUP.values())  # 13
-_ROW1_MAX = 7
 
 
 def _parse_params_text(indicator: str, text: str) -> tuple:
@@ -69,21 +67,24 @@ class Assistant(ModalScreen):
     }
     Assistant Button:focus, Assistant Button:hover { text-style: bold underline; tint: #769ffd 25%; }
     Assistant Button:disabled { opacity: 35%; }
-    Assistant Button.ind_pill {
-        width: auto; min-width: 4; height: 1; margin: 0 1 0 0; padding: 0;
-        background: #182330; color: #c7d4e2;
+    Assistant Select.grp_select {
+        width: 1fr; margin: 0 1 0 0;
     }
-    Assistant Button.ind_pill.picked {
-        background: #29443f; color: #99e4cd; text-style: bold;
+    Assistant Select.grp_select > SelectCurrent {
+        background: #202c3a; color: #dde6ed; border: none; padding: 0 1;
+    }
+    Assistant Select.grp_select.picked > SelectCurrent {
+        background: #29443f; color: #b6ecde; text-style: bold;
+    }
+    Assistant Select.grp_select > SelectOverlay {
+        background: #101a24; border: solid #52647a; max-height: 14;
     }
     Assistant #deepseek { width: 1.18fr; min-width: 15; }
     Assistant #source, Assistant #check, Assistant #save { min-width: 11; }
     Assistant #head { height: 1; color: #a9e9db; text-style: bold; }
     Assistant #instructions { height: auto; color: #9aabbd; }
-    Assistant #builder { height: 7; }
-    Assistant #builder_groups { height: 1; margin: 0; }
-    Assistant #builder_groups Button { height: 1; }
-    Assistant .ind_row { height: 1; margin: 0; }
+    Assistant #builder { height: 6; }
+    Assistant #builder_groups { height: 2; margin: 0; }
     Assistant #builder_labels { height: 1; margin: 0; color: #8c9fb3; }
     Assistant #builder_labels Static { width: 1fr; padding: 0 1; }
     Assistant #builder_labels #lbl_spacer { width: 11; padding: 0; }
@@ -117,7 +118,6 @@ class Assistant(ModalScreen):
         self.sent_fields = None
         self.replay_days = ()
         self.replay_checks = ()
-        self._slot_indicators: dict[str, str] = {}
 
     def cap(self, mode):
         return self.shortcuts.label("assistant", MODE_KEYS[mode])
@@ -135,13 +135,16 @@ class Assistant(ModalScreen):
             with Vertical(id="builder"):
                 with Horizontal(id="builder_groups"):
                     for idx, grp in enumerate(GROUPS):
-                        yield Button(f"{grp}({len(BY_GROUP[grp])})", id=f"grp_{idx}")
-                with Horizontal(id="builder_items_0", classes="ind_row"):
-                    for i in range(_ROW1_MAX):
-                        yield Button("", id=f"ind_{i}", classes="ind_pill")
-                with Horizontal(id="builder_items_1", classes="ind_row"):
-                    for i in range(_ROW1_MAX, _MAX_GROUP_SIZE):
-                        yield Button("", id=f"ind_{i}", classes="ind_pill")
+                        members = BY_GROUP[grp]
+                        opts = [(f"{m}", m) for m in members]
+                        yield Select(
+                            opts,
+                            prompt=f"{grp}({len(members)})",
+                            allow_blank=True,
+                            compact=True,
+                            id=f"grp_{idx}",
+                            classes="grp_select",
+                        )
                 with Horizontal(id="builder_labels"):
                     yield Static("周期参数", markup=False)
                     yield Static("买入目标", markup=False)
@@ -194,24 +197,15 @@ class Assistant(ModalScreen):
     def _sync_builder(self, plan):
         if not plan:
             return
-        for bid, grp in _GROUP_IDS.items():
-            self.query_one("#" + bid, Button).set_class(plan.group == grp, "picked")
-        members = BY_GROUP[plan.group]
-        self._slot_indicators.clear()
-        for i in range(_MAX_GROUP_SIZE):
-            btn = self.query_one(f"#ind_{i}", Button)
-            if i < len(members):
-                ind_name = members[i]
-                self._slot_indicators[f"ind_{i}"] = ind_name
-                btn.label = ind_name
-                btn.styles.width = len(ind_name) + 4
-                btn.display = True
-                btn.set_class(ind_name == plan.indicator, "picked")
-            else:
-                btn.label = ""
-                btn.styles.width = 0
-                btn.display = False
-                btn.set_class(False, "picked")
+        with self.prevent(Select.Changed):
+            for bid, grp in _GROUP_IDS.items():
+                sel = self.query_one("#" + bid, Select)
+                if plan.group == grp:
+                    sel.value = plan.indicator
+                    sel.set_class(True, "picked")
+                else:
+                    sel.clear()
+                    sel.set_class(False, "picked")
         p_inp = self.query_one("#b_params", Input)
         if INDICATORS[plan.indicator].params:
             p_inp.value = ",".join(str(x) for x in plan.buy.params)
@@ -249,6 +243,8 @@ class Assistant(ModalScreen):
                 field.disabled = True
             else:
                 field.disabled = self.busy
+        for sel in self.query(Select):
+            sel.disabled = self.busy
 
     def _preview(self, plan, origin=""):
         self.plan = plan
@@ -344,6 +340,12 @@ class Assistant(ModalScreen):
         else:
             self.query_one("#prompt").focus()
 
+    def on_select_changed(self, event: Select.Changed):
+        if event.select.id in _GROUP_IDS and not self.busy and not self.closing:
+            val = event.value
+            if isinstance(val, str) and val in INDICATORS:
+                self._select_index(_ORDER.index(val))
+
     def on_button_pressed(self, event: Button.Pressed):
         event.stop()
         self.action_choose(event.button.id)
@@ -353,15 +355,6 @@ class Assistant(ModalScreen):
             self.action_leave()
             return
         if self.busy or self.closing:
-            return
-        if mode in _GROUP_IDS:
-            grp = _GROUP_IDS[mode]
-            first = BY_GROUP[grp][0]
-            self._select_index(_ORDER.index(first))
-            return
-        if mode in self._slot_indicators:
-            ind_name = self._slot_indicators[mode]
-            self._select_index(_ORDER.index(ind_name))
             return
         if mode == "apply_cfg":
             self._apply_builder()

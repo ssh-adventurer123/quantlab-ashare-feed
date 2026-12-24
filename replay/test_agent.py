@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Input, Select, Static
 
 from demo import demo_ashare as sandbox
 from . import agent
@@ -273,8 +273,9 @@ class AssistantTests(unittest.TestCase):
                 a = app.screen
                 self.assertIsInstance(a, Assistant)
                 self.assertEqual([b.id for b in a.query("Button.primary")], ["check"])
-                # Test offline 35-indicator group switch & custom parameter edit (no AI)
-                await pilot.click("#grp_0")  # 动量 -> RSI
+                # Test offline 35-indicator dropdown select & custom parameter edit (no AI)
+                a.query_one("#grp_0", Select).value = "RSI"
+                await pilot.pause()
                 self.assertEqual(a.plan.indicator, "RSI")
                 a.query_one("#b_params", Input).value = "6"
                 a.query_one("#b_buy", Input).value = "25"
