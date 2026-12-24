@@ -7,7 +7,8 @@ from .charts import (
     ACTIVE, AXIS, BASE, BOLD, GOLD, LINE, MUTED, PANEL, TAG, WHITE,
     chart, fit, indices, pair, price, sign, txt,
 )
-from .desk import AGENT, COMPARE, DATA, HOME, NAV, RUNS, SETTINGS
+from .agent_rules import INDICATORS, Plan
+from .desk import AGENT, COMPARE, DATA, HOME, NAV, SETTINGS, STRATEGIES
 from .player import SPEEDS
 from .market import FXCM, SIZE
 from .series import limits, native, cn_candles
@@ -120,7 +121,7 @@ class Dashboard:
         top = 1 if self.h >= 23 else 0
         step = 2 if self.h >= 25 else 1
         rows[top] = txt(("  WORKSPACE", MUTED))
-        slots = [top + 2 + step * i for i in range(6)]
+        slots = [top + 2 + step * i for i in range(5)]
         block = slots[-1] + 2
         rows[block] = txt(" ", rule(w))
         rows[block + 1] = txt(("  AGENT", MUTED))
@@ -227,7 +228,7 @@ class Dashboard:
         elif d.path is not None:
             self.import_file()
         else:
-            (self.home, self.strategies, self.data, self.strategies, self.compare,
+            (self.home, self.strategies, self.data, self.compare,
              self.history, self.agent, self.settings)[d.tab]()
         result = [head, rule(self.width)]
         for i in range(self.h):
@@ -261,9 +262,8 @@ class Dashboard:
             return "按 Esc 返回工作区"
         cap = self.cap
         return (f"{cap('u')} 全市场导入    {cap('s')} 股票池    {cap('t')} 时间线    {cap('k')} 看指标",
-                f"↑ ↓ 选择策略    Enter 调整参数    {cap('r')} 运行    {cap('i')} 导入",
+                f"↑ ↓ 选择策略    {cap('r')} 回测    {cap('a')} 35指标搭建    {cap('e')} 调参    {cap('n')} 新建EMA",
                 f"{cap('u')} 全市场    {cap('s')} 股票池    {cap('f')} 下载分时    {cap('k')} 指标",
-                f"↑ ↓ 选择策略    Enter 开始实验    {cap('e')} 修改参数",
                 "← → 选 A 或 B    ↑ ↓ 更换实验    Enter 打开所选列",
                 f"↑ ↓ 选择记录    Enter 回放    {cap('e')} 派生新配置    {cap('r')} 重新运行",
                 f"Enter 打开策略助手    {cap('s')} 选股    {cap('t')} 调整回测日期",
@@ -283,6 +283,16 @@ class Dashboard:
 
     def strategy_row(self, i, spec):
         selected = i == self.d.cursor
+        if isinstance(spec, Plan):
+            line = txt(("› " if selected else "  ", WHITE), (spec.name, BOLD if selected else BASE))
+            line.truncate(self.name_width() - 1, overflow="ellipsis")
+            line = fit(line, self.name_width())
+            line.append(f"35指标·{spec.group}", BASE)
+            if self.w >= 64:
+                line = fit(line, self.name_width() + 15)
+                line.append(f"{self.symbol}  1d", MUTED)
+            self.add(pair(line, txt(("Nautilus ", GREEN)), self.w), ("row", i), selected)
+            return
         line = txt(("› " if selected else "  ", WHITE), (spec.name, BOLD if selected else BASE))
         line.truncate(self.name_width() - 1, overflow="ellipsis")
         line = fit(line, self.name_width())
@@ -365,25 +375,34 @@ class Dashboard:
 
     def strategies(self):
         d = self.d
-        run = d.tab == RUNS
-        self.title("选择回测策略" if run else "我的策略", f"{d.cursor + 1} / {len(d.items)}")
-        self.actions(("R  开始回测", "r"), ("E  调整参数", "e"), ("N  新建策略", "n"))
+        self.title("我的策略", f"{d.cursor + 1} / {len(d.items)}")
+        self.actions(("R  开始回测", "r"), ("A  35指标搭建", "a"), ("E  调整参数", "e"), ("N  新建双均线", "n"))
         self.add()
         self.strategy_head()
         self.add(rule(self.w))
-        limit = self.h - len(self.lines) - 8
+        limit = max(3, self.h - len(self.lines) - 8)
         offset = max(0, d.cursor - limit + 1)
         for i in range(offset, min(offset + limit, len(d.items))):
             self.strategy_row(i, d.items[i])
         self.add()
-        spec = d.spec
-        self.heading(spec.label, "内置模板" if spec in TEMPLATES else "本地配置")
-        self.add(txt((f"快线 {spec.fast} 根   /   慢线 {spec.slow} 根", WHITE)))
-        self.add(txt("快线不低于慢线时做多，否则按 T+1 平仓。" if self.store.stock
-                     else "快线达到或超过慢线时做多，否则做空。"))
-        self.add()
-        self.add(txt((self.dataset, MUTED)))
-        self.add(txt((self.execution, MUTED)))
+        selected = d.selection
+        if isinstance(selected, Plan):
+            study = INDICATORS[selected.indicator]
+            self.heading(selected.name, f"35指标 · {selected.group}")
+            self.add(txt((f"指标说明：{study.hint}", BASE)))
+            self.add(txt((selected.description, WHITE)))
+            self.add()
+            self.add(txt((f"{self.symbol}  1d  {self.store.span.label(self.store.market, self.store.root)}", MUTED)))
+            self.add(txt((f"NautilusTrader  ·  目标仓位 {selected.exposure}%  ·  含佣金印花税与滑点", MUTED)))
+        else:
+            spec = d.spec
+            self.heading(spec.label, "内置模板" if spec in TEMPLATES else "本地配置")
+            self.add(txt((f"快线 {spec.fast} 根   /   慢线 {spec.slow} 根", WHITE)))
+            self.add(txt("快线不低于慢线时做多，否则按 T+1 平仓。" if self.store.stock
+                         else "快线达到或超过慢线时做多，否则做空。"))
+            self.add()
+            self.add(txt((self.dataset, MUTED)))
+            self.add(txt((self.execution, MUTED)))
 
     def history(self):
         d = self.d
@@ -789,7 +808,7 @@ class Dashboard:
         self.title("工作台快捷键", "键盘 / 鼠标")
         cap = self.cap
         for key, label in [
-            ("1 … 8", "打开左侧对应页面，7 直达策略助手"),
+            ("1 … 7", "打开左侧对应页面，6 直达策略助手，7 进设置"),
             ("Tab", "切换页面，Shift+Tab 反向切换"),
             ("↑ ↓", "选择策略或实验"),
             (f"{cap('u')} / {cap('f')}", "导入全市场日线 / 下载分时"),

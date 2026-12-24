@@ -102,9 +102,10 @@ class Assistant(ModalScreen):
     Assistant #note.error { color: #ffad92; }
     """
 
-    def __init__(self, root, *, store=None, sandbox_code=None, initial="sample", shortcuts=None):
+    def __init__(self, root, *, store=None, sandbox_code=None, initial="sample", shortcuts=None, preset_plan=None):
         super().__init__()
         self.initial = initial
+        self.preset_plan = preset_plan
         self.root = root
         self.shortcuts = shortcuts or Shortcuts(root)
         self.store = store
@@ -183,6 +184,12 @@ class Assistant(ModalScreen):
         overrides = self.shortcuts.overrides
         self.app.update_keymap({f"assistant.{key}": overrides.get(f"assistant.{key}", key)
                                 for key in ASSISTANT_MODES})
+        if self.preset_plan is not None:
+            self._mode("sample")
+            self._preview(self.preset_plan, f"{self.preset_plan.group} · 已保存")
+            self._status(f"已载入 {self.preset_plan.name}。可改参数后点「应用」，或按 {self.cap('check')} 回测。")
+            self.query_one("#check", Button).focus()
+            return
         if self.initial in ("source", "check"):
             self.action_choose("sample")
         self.action_choose(self.initial)

@@ -188,7 +188,7 @@ class ChinaMarketTests(unittest.TestCase):
             self.assertEqual(app.player.tape.span, Span("2h", "2026-12-07"))
             self.assertEqual(len(app.player.tape.frames), 14)
             self.assertEqual(len(app.desk.store.runs), 1)
-            await pilot.press("b", "6", "enter")
+            await pilot.press("b", "5", "enter")
             await app.workers.wait_for_complete()
             self.assertEqual(app.player.tape.span, Span("2h", "2026-12-07"))
             await pilot.press("q")

@@ -162,7 +162,7 @@ class HiThinkTests(unittest.TestCase):
         with patch.object(ths_vault, "save") as save, patch.object(ths_vault, "remove") as remove, \
                 patch("replay.__main__.import_all", side_effect=api.ServiceError("测试中止")) as sync:
             async with app.run_test(size=(68, 23)) as pilot:
-                await pilot.press("8")
+                await pilot.press("7")
                 self.assertIn("同花顺 Financial API", app.view.render().plain)
                 x, y, *_ = next(hit for hit in app.view.hits if hit[3] == "h" and hit[0] > 10)
                 await pilot.click(offset=(x + 2, y))

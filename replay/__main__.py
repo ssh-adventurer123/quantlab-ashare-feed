@@ -10,8 +10,9 @@ from textual.widgets import Static
 from .player import Player
 from .screen import Screen
 from .tape import record
+from .agent_rules import Plan
 from .dashboard import Dashboard
-from .desk import AGENT, Desk, RUNS, STRATEGIES
+from .desk import AGENT, Desk, STRATEGIES
 from .shortcut_ui import ShortcutSettings
 from .shortcuts import ASSISTANT_MODES, event_key
 from .workspace import ROOT, Result, Workspace, load_frames
@@ -148,12 +149,18 @@ class ReplayApp(App):
             if request == "assistant":
                 self.open_assistant(ASSISTANT_MODES.get(key, "sample"))
                 return
+            if isinstance(request, tuple) and len(request) == 2 and request[0] == "assistant_edit":
+                self.open_assistant("sample", preset_plan=request[1])
+                return
             if isinstance(request, BulkJob):
                 self.start_bulk(request)
             elif request == "directory" or isinstance(request, Stock):
                 d.busy = ("正在更新巨潮 A 股名录" if request == "directory" else
                           f"正在下载 {request.name}  {request.code.upper()}")
                 self.fetch_market(request)
+            elif isinstance(request, Plan):
+                d.busy = "正在用 NautilusTrader 回测 " + request.name
+                self.prepare_plan(request)
             elif request is not None:
                 d.busy = "正在读取保存的回放" if isinstance(request, Result) else "正在回测 " + request.label
                 self.prepare(request)
@@ -161,12 +168,37 @@ class ReplayApp(App):
             d.notify(str(error), True)
         self.redraw()
 
-    def open_assistant(self, mode):
+    def open_assistant(self, mode, preset_plan=None):
         from .agent_ui import Assistant
 
         desk = self.desk
-        screen = Assistant(desk.store.root, store=desk.store, initial=mode, shortcuts=desk.shortcuts)
+        screen = Assistant(desk.store.root, store=desk.store, initial=mode,
+                           shortcuts=desk.shortcuts, preset_plan=preset_plan)
         return self.push_screen(screen, self.assistant_closed)
+
+    @work(thread=True, exclusive=True)
+    def prepare_plan(self, plan):
+        store = self.desk.store
+        try:
+            from .agent_check import check
+            days, checks = [], []
+            check(plan, store, snapshots=days, checks=checks)
+        except Exception as error:
+            self.call_from_thread(self.failure, str(error))
+        else:
+            self.call_from_thread(self.open_plan_replay, plan, tuple(days), tuple(checks))
+
+    def open_plan_replay(self, plan, days, checks):
+        from demo.demo_ashare import START_CASH
+        from .assistant_replay import AssistantReplay
+
+        d = self.desk
+        d.busy = ""
+        market = d.store.market
+        screen = AssistantReplay(plan, market, d.store.name(market), days, START_CASH,
+                                 checks, d.shortcuts, d.store.speed)
+        self.push_screen(screen, lambda _: self.redraw())
+        self.redraw()
 
     def shortcuts_closed(self, _):
         self.redraw()
@@ -192,6 +224,7 @@ class ReplayApp(App):
         self.run_bulk(job)
 
     def assistant_closed(self, spec):
+        self.desk.refresh_plans()
         if spec is not None:
             if self.desk.bulk:
                 self.desk.go(AGENT)
@@ -321,10 +354,10 @@ class ReplayApp(App):
                 self.failure("实验保存失败  " + str(error))
                 return
             d.auto_pair()
-            if not self.open_study and d.tab not in (STRATEGIES, RUNS):
+            if not self.open_study and d.tab != STRATEGIES:
                 d.cursor = 0
             d.notify("只读指标预览，未保存实验" if self.open_study else
-                     f"已保存实验   /   5 对比   6 战绩   {d.shortcuts.label('desk', 'e')} 调整参数")
+                     f"已保存实验   /   4 对比   5 战绩   {d.shortcuts.label('desk', 'e')} 调整参数")
         start = 0 if d.store.warmup or len(tape.events) < 2 else max(0, tape.events[1] - 8)
         self.player = Player(tape, cursor=start, speed_index=d.store.speed)
         if self.open_study:
@@ -360,8 +393,8 @@ class ReplayApp(App):
             tape = self.player.tape
             self.back()
             if tape.spec in self.desk.store.specs:
-                self.desk.go(RUNS)
-                self.desk.cursor = self.desk.store.specs.index(tape.spec)
+                self.desk.go(STRATEGIES)
+                self.desk.cursor = len(self.desk.agent_plans) + self.desk.store.specs.index(tape.spec)
             self.dispatch("t")
         else:
             self.reset_clock()

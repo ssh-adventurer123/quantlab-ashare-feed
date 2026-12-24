@@ -45,7 +45,7 @@ class ShortcutTests(unittest.TestCase):
     async def exercise(self):
         app = ReplayApp(root=self.root)
         async with app.run_test(size=(68, 23)) as pilot:
-            await pilot.press("8")
+            await pilot.press("7")
             x, y, *_ = next(hit for hit in app.view.hits if hit[3] == "shortcuts")
             await pilot.click(offset=(x + 2, y))
             editor = app.screen
@@ -59,7 +59,7 @@ class ShortcutTests(unittest.TestCase):
             await pilot.click("#preset")
             await pilot.press("escape", "a")
             self.assertIs(app.screen, app.board.screen)
-            self.assertIn("策略助手 7", app.view.render().plain)
+            self.assertIn("策略助手 6", app.view.render().plain)
             await pilot.press("w", "alt+3")
             assistant = app.screen
             self.assertIsInstance(assistant, Assistant)
@@ -74,7 +74,7 @@ class ShortcutTests(unittest.TestCase):
             self.assertEqual(assistant.plan, EXAMPLES[1])
             await pilot.press("f2")
             self.assertEqual(assistant.plan, EXAMPLES[1])
-            await pilot.press("escape", "8", "j")
+            await pilot.press("escape", "7", "j")
             await pilot.click("#reset")
             await pilot.pause(.35)
             await pilot.click("#reset")

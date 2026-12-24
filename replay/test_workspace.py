@@ -89,18 +89,18 @@ class WorkbenchTests(unittest.TestCase):
             self.assertIn("EMA 8/30", app.view.render().plain)
             self.assertIn("慢线 30", app.view.render().plain)
             original_frames = app.player.tape.frames
-            await pilot.press("b", "8", "right", "down", "right", "q")
+            await pilot.press("b", "7", "right", "down", "right", "q")
         self.assertEqual(len(Workspace(self.root).runs), 1)
         next_app = ReplayApp(root=self.root)
         async with next_app.run_test(size=(116, 32)) as pilot:
-            await pilot.press("6", "enter")
+            await pilot.press("5", "enter")
             await next_app.workers.wait_for_complete()
             self.assertEqual(next_app.player.speed, 8)
             self.assertTrue(next_app.desk.store.warmup)
             self.assertEqual(next_app.player.tape.frames, original_frames)
             await pilot.press("b")
             self.assertEqual(next_app.desk.tab, HISTORY)
-            await pilot.press("5", "down")
+            await pilot.press("4", "down")
             self.assertIn("B − A", next_app.view.render().plain)
             await pilot.press("1", "down")
             target = next_app.desk.spec

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from .agent_rules import Plan, saved_plans
 from .player import SPEEDS
 from .tape import StrategySpec
 from .stocks import Picker, Stock
@@ -10,8 +11,8 @@ from .shortcuts import ASSISTANT_MODES, Shortcuts
 from .timeline import Timeline
 from .workspace import Result, TEMPLATES, Workspace, read_spec
 
-NAV = ("首页", "我的策略", "行情数据", "回测实验", "策略对比", "战绩记录", "策略助手", "设置")
-HOME, STRATEGIES, DATA, RUNS, COMPARE, HISTORY, AGENT, SETTINGS = range(len(NAV))
+NAV = ("首页", "我的策略", "行情数据", "策略对比", "战绩记录", "策略助手", "设置")
+HOME, STRATEGIES, DATA, COMPARE, HISTORY, AGENT, SETTINGS = range(len(NAV))
 
 
 @dataclass
@@ -72,9 +73,14 @@ class Desk:
         self.error = False
         self.compare = [0, 1]
         self.lane = 1
+        self.agent_plans: list[Plan] = []
+        self.refresh_plans()
         if store.errors:
             self.notify(f"未加载 {store.errors[0]}（共 {len(store.errors)} 项）", True)
         self.auto_pair()
+
+    def refresh_plans(self):
+        self.agent_plans = list(saved_plans(self.store.root))
 
     def auto_pair(self):
         results = self.store.results
@@ -93,8 +99,8 @@ class Desk:
     def items(self):
         if self.tab == HOME:
             return self.recent + (self.store.runs or self.store.examples)[:3]
-        if self.tab in (STRATEGIES, RUNS):
-            return self.store.specs
+        if self.tab == STRATEGIES:
+            return list(self.agent_plans) + list(self.store.specs)
         if self.tab == HISTORY:
             return self.store.history
         return []
@@ -113,9 +119,15 @@ class Desk:
     @property
     def spec(self):
         selected = self.selection
-        return selected.spec if isinstance(selected, Result) else selected
+        if isinstance(selected, Result):
+            return selected.spec
+        if isinstance(selected, Plan):
+            return TEMPLATES[0]
+        return selected
 
     def go(self, tab):
+        if tab == STRATEGIES:
+            self.refresh_plans()
         self.tab, self.cursor = tab, 0
         self.form = self.path = self.timeline = self.picker = None
         self.bulk, self.bulk_path = False, None
@@ -216,7 +228,7 @@ class Desk:
             return "hithink"
         elif self.assistant_available and key == "f8":
             self.notify(f"按 {self.shortcuts.label('desk', 'a')} 打开策略助手，确认策略后再保存")
-        elif self.assistant_available and (key in ("a", "7") or key in ASSISTANT_MODES):
+        elif self.assistant_available and (key in ("a", "6") or key in ASSISTANT_MODES):
             return "assistant"
         elif self.bulk:
             if self.bulk_path is not None:
@@ -234,7 +246,7 @@ class Desk:
                     self.bulk_path = ""
                 elif value and value.isprintable():
                     self.bulk_path = (self.bulk_path + value)[:1024]
-            elif key == "8":
+            elif key == "7":
                 self.go(SETTINGS)
             elif key == "g":
                 return BulkJob("patch")
@@ -274,7 +286,7 @@ class Desk:
                 s.settings(s.speed, s.warmup, span=self.timeline.span())
                 self.timeline = None
                 if self.tab == HISTORY:
-                    self.go(RUNS)
+                    self.go(STRATEGIES)
                 self.cursor = self.items.index(spec) if spec in self.items else 0
                 self.auto_pair()
                 self.notify(f"已应用 {s.span.label(s.market, s.root)}    {self.shortcuts.label('desk', 'r')} 运行")
@@ -333,19 +345,23 @@ class Desk:
             return "shortcuts"
         elif key in ("tab", "shift+tab"):
             self.go((self.tab + (1 if key == "tab" else -1)) % len(NAV))
-        elif key in tuple("12345678"):
+        elif key in tuple("1234567"):
             self.go(int(key) - 1)
         elif key == "t":
             self.timeline = Timeline(self.store)
         elif key == "n":
             self.edit(TEMPLATES[0])
         elif key == "e":
+            if isinstance(self.selection, Plan):
+                return ("assistant_edit", self.selection)
             self.edit(self.spec)
         elif key == "i":
             self.path = ""
         elif self.tab == AGENT and key == "enter":
             return "assistant"
         elif key == "r":
+            if isinstance(self.selection, Plan):
+                return self.selection
             if self.tab == HISTORY and self.items:
                 s = self.store
                 s.settings(s.speed, s.warmup, span=self.selection.span)
@@ -377,10 +393,12 @@ class Desk:
                 self.cursor = value
             self.setting(-1 if key == "left" else 1)
         elif key == "enter":
-            if self.tab in (DATA, RUNS):
+            if isinstance(self.selection, Plan):
+                return self.selection
+            if self.tab == DATA:
                 return self.spec
             elif self.tab == HISTORY and not self.store.history:
-                self.go(RUNS)
+                self.go(STRATEGIES)
             elif isinstance(self.selection, Result):
                 return self.selection if self.selection.key else self.spec
             else:

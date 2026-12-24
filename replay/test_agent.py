@@ -179,7 +179,7 @@ class AssistantTests(unittest.TestCase):
         app = ReplayApp(root=self.root)
         app.desk.select_stock(CATL.code)
         async with app.run_test(size=(68, 23)) as pilot:
-            await pilot.press("7")
+            await pilot.press("6")
             assistant = app.screen
             assistant._select_index(EXAMPLES.index(PRESETS["MA"]))
             assistant.query_one("#b_params", Input).value = "2,3,4"
@@ -244,10 +244,10 @@ class AssistantTests(unittest.TestCase):
                 await pilot.click("#transfer")
                 self.assertFalse(app.desk.bulk)
                 self.assertIsNotNone(app.desk.form)
-                await pilot.press("escape", "u", "i", "a", "7", "f2")
-                self.assertEqual(app.desk.bulk_path, "a7")
+                await pilot.press("escape", "u", "i", "a", "6", "f2")
+                self.assertEqual(app.desk.bulk_path, "a6")
                 self.assertIs(app.screen, app.board.screen)
-                await pilot.press("escape", "7")
+                await pilot.press("escape", "6")
                 self.assertEqual(app.screen.plan, EXAMPLES[0])
                 await pilot.press("f4")
                 self.assertEqual(app.screen.provider, "deepseek")
@@ -269,7 +269,7 @@ class AssistantTests(unittest.TestCase):
                 patch("replay.agent.build_opener") as request:
             app = ReplayApp(root=self.root)
             async with app.run_test(size=(68, 23)) as pilot:
-                await pilot.press("7")
+                await pilot.press("6")
                 a = app.screen
                 self.assertIsInstance(a, Assistant)
                 self.assertEqual([b.id for b in a.query("Button.primary")], ["check"])
